@@ -1,0 +1,23 @@
+node_modules/
+dist/
+.vite/
+coverage/
+*.tsbuildinfo
+*.local
+.DS_Store
+
+# User-provided ROMs, BIOS dumps, saves and disk images never belong in Git.
+roms/
+roms-*/
+bios/
+data/
+*.nds
+*.dsi
+*.srl
+*.sav
+*.nand
+*.bin
+
+# PlatformIO and local firmware credentials.
+firmware/.pio/
+firmware/include/secrets.h
