@@ -1,0 +1,24 @@
+{
+  "name": "DSi Link · Node 22",
+  "image": "mcr.microsoft.com/devcontainers/javascript-node:22",
+  "remoteUser": "node",
+  "runArgs": ["--init"],
+  "forwardPorts": [5173],
+  "portsAttributes": {
+    "5173": {
+      "label": "DSi Link web app",
+      "onAutoForward": "openPreview"
+    }
+  },
+  "postCreateCommand": "npm ci && npm run build",
+  "postStartCommand": "npm run dev -- --host 0.0.0.0",
+  "waitFor": "postStartCommand",
+  "customizations": {
+    "vscode": {
+      "extensions": [
+        "dbaeumer.vscode-eslint",
+        "esbenp.prettier-vscode"
+      ]
+    }
+  }
+}
