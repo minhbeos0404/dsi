@@ -6,15 +6,12 @@ The `5173` port is forwarded automatically and opened as a preview. Codespaces
 hosts the browser/DSi app and its relay; the ESP32-S3 is a separate Wi-Fi display
 receiver.
 
-If the server is not already running, use the VS Code terminal:
-
-```sh
-npm ci
-npm run dev
-```
-
-Then open the forwarded **DSi Link web app** port. Do not use `localhost` from the
-user's browser; use the Codespaces port-forward URL.
+The container starts Vite automatically in the background on each start and
+waits for the app to become ready. Open the forwarded **DSi Link web app** port;
+you do not need to run `npm run dev` manually. If startup fails, check
+`/tmp/dsi-link-vite.log` or use `npm run dev` as a
+fallback. Do not use `localhost` from the user's browser; use the Codespaces
+port-forward URL.
 
 For ESP32 hardware streaming, choose **Codespace relay · WSS** in **Wireless**,
 generate a pairing code, and configure the same `wss://…/relay` URL and token in
