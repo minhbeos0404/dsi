@@ -5,8 +5,49 @@ import { rgbaToRgb565 } from "./rgb565";
 const MAX_BUFFERED_BYTES = 512 * 1024;
 const PING_INTERVAL_MS = 2000;
 const METRICS_INTERVAL_MS = 500;
+const DIRECT_CONNECTION_TIMEOUT_MS = 10_000;
+const RELAY_CONNECTION_TIMEOUT_MS = 30_000;
 
-export function websocketUrl(settings: Pick<StreamSettings, "host" | "port">): string {
+type UrlSettings = Pick<StreamSettings, "host" | "port"> & Partial<Pick<StreamSettings, "transport">>;
+
+function formatHostname(hostname: string): string {
+  const bare = hostname.replace(/^\[|\]$/g, "");
+  return bare.includes(":") ? `[${bare}]` : bare;
+}
+
+/** Resolve the same-origin Codespace relay, or an explicitly supplied relay URL. */
+export function relayWebsocketUrl(raw: string): string {
+  const pageIsSecure = globalThis.location?.protocol === "https:";
+  let protocol: "ws:" | "wss:" = pageIsSecure ? "wss:" : "ws:";
+  let host = globalThis.location?.host ?? "";
+  let path = "/relay";
+  const value = raw.trim();
+
+  if (value) {
+    const hasScheme = /^[a-z][a-z\d+.-]*:\/\//i.test(value);
+    const parsed = new URL(hasScheme ? value : `${protocol === "wss:" ? "https" : "http"}://${value}`);
+    if (!['ws:', 'wss:', 'http:', 'https:'].includes(parsed.protocol)) {
+      throw new Error("Use a ws://, wss://, http:// or https:// relay URL.");
+    }
+    const secure = parsed.protocol === "wss:" || parsed.protocol === "https:";
+    if (pageIsSecure && !secure) {
+      throw new Error("An HTTPS page cannot open ws://. Use the same-origin wss:// relay.");
+    }
+    protocol = secure ? "wss:" : "ws:";
+    host = parsed.host;
+    path = parsed.pathname === "/" ? "/relay" : parsed.pathname;
+  }
+
+  if (!host) throw new Error("Open the Codespace preview or enter its relay URL.");
+  if (pageIsSecure && protocol === "ws:") {
+    throw new Error("An HTTPS page cannot open ws://. Use wss:// for the relay.");
+  }
+  return `${protocol}//${host}${path || "/relay"}`;
+}
+
+export function websocketUrl(settings: UrlSettings): string {
+  if (settings.transport === "relay") return relayWebsocketUrl(settings.host);
+
   const raw = settings.host.trim();
   if (!raw) throw new Error("Enter the ESP32's IP address first.");
 
@@ -27,9 +68,9 @@ export function websocketUrl(settings: Pick<StreamSettings, "host" | "port">): s
   }
 
   if (globalThis.location?.protocol === "https:" && protocol === "ws:") {
-    throw new Error("An HTTPS page cannot open ws:// to a LAN ESP32. Use an HTTP preview or a wss:// gateway.");
+    throw new Error("An HTTPS page cannot open ws:// to a LAN ESP32. Use Codespace relay mode or an HTTP preview.");
   }
-  const host = hostname.includes(":") && !hostname.startsWith("[") ? `[${hostname}]` : hostname;
+  const host = formatHostname(hostname);
   const defaultPort = (protocol === "wss:" && port === 443) || (protocol === "ws:" && port === 80);
   return `${protocol}//${host}${defaultPort ? "" : `:${port}`}${path}`;
 }
@@ -38,7 +79,7 @@ function initialSnapshot(): LinkSnapshot {
   return { ...INITIAL_LINK_SNAPSHOT };
 }
 
-/** Browser side of the small, LAN-only RGB565/WebSocket protocol. */
+/** Browser side of the RGB565/WebSocket protocol and the Codespace relay. */
 export class Esp32Link {
   private socket: WebSocket | null = null;
   private settings: StreamSettings;
@@ -53,6 +94,7 @@ export class Esp32Link {
   private totalFramesSent = 0;
   private intentionallyClosed = false;
   private connectGeneration = 0;
+  private connectionCancel: (() => void) | null = null;
 
   constructor(settings: StreamSettings, onUpdate: (snapshot: LinkSnapshot) => void) {
     this.settings = { ...settings };
@@ -73,6 +115,12 @@ export class Esp32Link {
     this.totalFramesSent = 0;
     this.disconnect(false);
     this.intentionallyClosed = false;
+    if (settings.transport === "relay" && settings.token.length < 8) {
+      const error = new Error("Generate a pairing code of at least 8 characters for Codespace relay mode.");
+      this.update({ status: "error", error: error.message });
+      throw error;
+    }
+
     const generation = ++this.connectGeneration;
     let url: string;
     try {
@@ -82,20 +130,49 @@ export class Esp32Link {
       this.update({ status: "error", error: message });
       throw error;
     }
-    this.update({ ...initialSnapshot(), status: "connecting", device: settings.host || "ESP32" });
+    const relayMode = settings.transport === "relay";
+    this.update({
+      ...initialSnapshot(),
+      status: "connecting",
+      device: relayMode ? "Codespace relay" : settings.host || "ESP32",
+    });
 
     await new Promise<void>((resolve, reject) => {
       let settled = false;
       let socket: WebSocket;
       let timeout: ReturnType<typeof setTimeout> | null = null;
-      const clearConnectionTimeout = () => {
+
+      function clearConnectionTimeout() {
         if (timeout) clearTimeout(timeout);
         timeout = null;
+      }
+      const cancel = () => {
+        if (settled) return;
+        settled = true;
+        clearConnectionTimeout();
+        if (this.connectionCancel === cancel) this.connectionCancel = null;
+        reject(new Error("Connection cancelled."));
       };
+      this.connectionCancel = cancel;
+
+      const fail = (message: string) => {
+        if (generation !== this.connectGeneration) return;
+        clearConnectionTimeout();
+        this.intentionallyClosed = true;
+        this.connectionCancel = null;
+        if (!settled) {
+          settled = true;
+          reject(new Error(message));
+        }
+        this.update({ status: "error", error: message });
+        if (socket) socket.close();
+      };
+
       try {
         socket = new WebSocket(url);
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
+        this.connectionCancel = null;
         this.update({ status: "error", error: message });
         reject(error);
         return;
@@ -103,55 +180,63 @@ export class Esp32Link {
       this.socket = socket;
       socket.binaryType = "arraybuffer";
 
-      const fail = (message: string) => {
-        if (generation !== this.connectGeneration) return;
-        clearConnectionTimeout();
-        this.intentionallyClosed = true;
-        if (!settled) {
-          settled = true;
-          reject(new Error(message));
-        }
-        this.update({ status: "error", error: message });
-        socket.close();
-      };
-
       socket.onopen = () => {
         if (generation !== this.connectGeneration) {
           socket.close();
           return;
         }
-        clearConnectionTimeout();
-        settled = true;
         this.sendJson({
           type: "hello",
           protocol: 1,
+          ...(relayMode ? { relay: true, role: "browser" as const } : {}),
           token: settings.token,
           screen: settings.screen,
           fps: settings.fps,
         });
-        this.update({ status: "connected", error: "" });
-        this.startTimers();
-        resolve();
       };
-      socket.onerror = () => fail("Could not reach the ESP32. Check its IP, port and Wi-Fi connection.");
+      socket.onerror = () => {
+        if (this.snapshot.status !== "error") {
+          fail(relayMode
+            ? "Could not reach the Codespace relay. Check the preview and port forwarding."
+            : "Could not reach the ESP32. Check its IP, port and Wi-Fi connection.");
+        }
+      };
       socket.onclose = () => {
         if (generation !== this.connectGeneration) return;
         clearConnectionTimeout();
         this.stopTimers();
+        this.connectionCancel = null;
         if (!settled) {
           settled = true;
-          reject(new Error("The ESP32 closed the connection before it was ready."));
+          reject(new Error(relayMode
+            ? "The relay closed before the ESP32 paired. Check the pairing code and try again."
+            : "The ESP32 closed the connection before it was ready."));
         }
         if (!this.intentionallyClosed && this.snapshot.status !== "error") {
           this.update({ status: "disconnected", error: "Connection closed. Reconnect to resume streaming." });
         }
       };
-      socket.onmessage = (event) => this.handleMessage(event, generation);
-      timeout = setTimeout(() => fail("Timed out connecting to the ESP32. Check its IP and Wi-Fi connection."), 10000);
+      socket.onmessage = (event) => this.handleMessage(event, generation, () => {
+        if (settled) return;
+        settled = true;
+        clearConnectionTimeout();
+        this.connectionCancel = null;
+        this.update({ status: "connected", error: "" });
+        this.startTimers();
+        resolve();
+      }, fail);
+      timeout = setTimeout(() => fail(relayMode
+        ? "Timed out waiting for the ESP32 to pair. Check the relay URL and pairing code."
+        : "Timed out connecting to the ESP32. Check its IP and Wi-Fi connection."), relayMode ? RELAY_CONNECTION_TIMEOUT_MS : DIRECT_CONNECTION_TIMEOUT_MS);
     });
   }
 
-  private handleMessage(event: MessageEvent, generation: number): void {
+  private handleMessage(
+    event: MessageEvent,
+    generation: number,
+    onReady: () => void,
+    onError: (message: string) => void,
+  ): void {
     if (generation !== this.connectGeneration || typeof event.data !== "string") return;
     let message: Record<string, unknown>;
     try {
@@ -166,6 +251,11 @@ export class Esp32Link {
         status: "connected",
         error: "",
       });
+      onReady();
+    } else if (message.type === "relayStatus") {
+      if (message.status === "disconnected") {
+        this.update({ status: "disconnected", error: "The ESP32 disconnected from the relay." });
+      }
     } else if (message.type === "status") {
       this.update({
         fps: typeof message.fps === "number" ? message.fps : this.snapshot.fps,
@@ -176,7 +266,8 @@ export class Esp32Link {
       const latency = sentAt ? Math.max(0, Math.round(performance.now() - sentAt)) : 0;
       this.update({ latency });
     } else if (message.type === "error") {
-      this.update({ status: "error", error: typeof message.error === "string" ? message.error : "ESP32 error" });
+      const error = typeof message.error === "string" ? message.error : "ESP32 error";
+      onError(error);
     }
   }
 
@@ -214,8 +305,6 @@ export class Esp32Link {
   }
 
   updateSettings(settings: StreamSettings): void {
-    // Address/token changes are applied by the explicit Connect button. Screen
-    // and frame-rate changes can be applied to an existing socket immediately.
     this.settings = { ...settings };
     this.sendJson({ type: "config", screen: settings.screen, fps: settings.fps });
   }
@@ -247,6 +336,8 @@ export class Esp32Link {
   disconnect(notify = true): void {
     this.intentionallyClosed = true;
     this.connectGeneration++;
+    this.connectionCancel?.();
+    this.connectionCancel = null;
     this.stopTimers();
     const socket = this.socket;
     this.socket = null;

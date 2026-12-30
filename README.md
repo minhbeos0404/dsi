@@ -15,10 +15,11 @@ does not pretend to emulate a game with a canvas animation.
   BIOS9i, BIOS7i and writable NAND image; see [System files](#system-files).
 - **ESP32 Link:** browser-to-ESP32 RGB565 video over WebSocket, with top/bottom
   screen selection, frame-rate control, latency/throughput diagnostics and
-  backpressure handling.
+  backpressure handling. Codespace relay mode uses TLS and a pairing code;
+  direct LAN mode remains available.
 - **Firmware:** ESP32-S3 + ILI9341 reference receiver in `firmware/`.
 - **Codespaces:** a Node 22 dev container that installs, builds and starts the
-  app on port `5173`.
+  app and its `/relay` WebSocket endpoint on port `5173`.
 
 No commercial ROM, BIOS, firmware, NAND dump or cover art is included. Only use
 ROMs and system files that you are legally entitled to dump and use.
@@ -52,24 +53,26 @@ For a local checkout with Node 22+, the same commands work with `npm install`,
 ## ESP32 setup
 
 1. Open `firmware/README.md` for the reference wiring and PlatformIO commands.
-2. Copy `firmware/include/secrets.example.h` to `firmware/include/secrets.h`
-   and add your 2.4 GHz Wi-Fi credentials. The secrets file is Git-ignored.
-3. Flash with `cd firmware && pio run -t upload` and read the IP address from
-   the serial monitor.
-4. In **Wireless** or **Play → ESP32 Link**, enter that IP and port `81`, then
-   connect. Choose the top or bottom screen and a frame rate.
-5. Start a ROM. The browser sends complete RGB565 frames; the ESP32 draws the
-   selected screen on its TFT. Audio remains in the browser.
+2. Copy `firmware/include/secrets.example.h` to `firmware/include/secrets.h` and
+   add your 2.4 GHz Wi-Fi credentials. The secrets file is Git-ignored.
+3. In the Codespace app, open **Wireless**, choose **Codespace relay · WSS**, and
+   generate a pairing code. Leave the relay URL blank to use the current preview.
+4. Put that same `wss://…/relay` address and pairing code in `RELAY_URL` and
+   `RELAY_TOKEN` in the firmware secrets file.
+5. Flash with `cd firmware && pio run -t upload` and watch the serial monitor for
+   Wi-Fi, NTP and relay pairing messages.
+6. Return to **Wireless** and connect. Start a ROM; the browser sends complete
+   RGB565 frames and the ESP32 draws the selected screen on its TFT. Audio remains
+   in the browser.
 
-**Important network limitation:** browsers block insecure `ws://` connections
-from an HTTPS page. A public HTTPS Codespaces preview therefore cannot connect
-directly to a plain `ws://` ESP32 on a LAN. Use a local HTTP preview for direct
-hardware streaming, or place a TLS (`wss://`) WebSocket gateway in front of the
-receiver. The emulator and ROM library themselves work in the Codespaces preview.
+The relay runs inside the Vite process on the Codespace preview origin. The
+ESP32 connects outbound over WSS, so it does not need to be reachable as a LAN
+server from Codespaces. Direct LAN mode is also available for an HTTP preview;
+a public HTTPS page cannot open insecure `ws://` to a LAN device.
 
 The reference firmware targets an ESP32-S3 and a 320×240 ILI9341 TFT. Pin and
-display settings are in `firmware/platformio.ini`; Wi-Fi credentials and the
-optional pairing token are in `firmware/include/secrets.h`.
+display settings are in `firmware/platformio.ini`; Wi-Fi credentials, relay URL
+and pairing tokens are in `firmware/include/secrets.h`.
 
 ## System files
 
@@ -103,13 +106,16 @@ depends on the core and the particular title.
 
 ## WebSocket protocol
 
-The browser sends a JSON `hello` message, then binary frames of exactly
-**98,304 bytes** (256×192×2, little-endian RGB565). JSON `config`, `ping`, and
-`stop` messages control the connection. The firmware returns `ready`, `status`,
-`pong`, and error messages. Frames are dropped rather than queued indefinitely
-so the display does not accumulate latency.
+For a direct connection, the browser sends a JSON `hello` message. For the
+Codespace relay, browser and ESP32 first pair with a shared token; the relay
+then forwards binary frames and control messages. Frames are exactly **98,304
+bytes** (256×192×2, little-endian RGB565). JSON `config`, `ping`, and `stop`
+messages control the connection. The firmware returns `ready` (direct mode),
+`status`, `pong`, and error messages. Frames are dropped rather than queued
+indefinitely so the display does not accumulate latency.
 
-The link is designed for a trusted local network, not as an Internet-facing
+The relay uses TLS, a pairing code, and an in-memory SHA-256 token hash. The
+direct link is intended for a trusted local network, not as an Internet-facing
 security boundary.
 
 ## Development
@@ -120,12 +126,14 @@ npm test
 npm run build
 ```
 
-The unit tests cover ROM-header parsing and RGB565 conversion. The WASM core and
-its assets are served from `public/core/`; the worker is bundled by Vite.
+The unit tests cover ROM-header parsing, RGB565 conversion, WebSocket URL
+handling, and relay pairing/forwarding. The WASM core and its assets are served
+from `public/core/`; the worker is bundled by Vite.
 
 ## Third-party software and license
 
 This project is distributed under GPL-3.0-or-later because it incorporates
 melonDS-derived code. See `THIRD_PARTY_NOTICES.md` and `licenses/` for the
-Pilas-melonDS MPL-2.0 notice and the melonDS GPL notice. The WASM binaries are
-included so Codespaces does not need a lengthy Emscripten build.
+Pilas-melonDS MPL-2.0 notice, the melonDS GPL notice, and the ESP32 CA-bundle
+tooling notice. The WASM binaries are included so Codespaces does not need a
+lengthy Emscripten build.

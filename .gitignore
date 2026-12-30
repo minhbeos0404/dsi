@@ -1,4 +1,5 @@
 node_modules/
+.venv/
 dist/
 .vite/
 coverage/
@@ -17,7 +18,12 @@ data/
 *.sav
 *.nand
 *.bin
+# The ESP32 TLS bundle is a required build input, not user data.
+!firmware/data/
+!firmware/data/cert/
+!firmware/data/cert/x509_crt_bundle.bin
 
 # PlatformIO and local firmware credentials.
 firmware/.pio/
 firmware/include/secrets.h
+firmware/include/ca_bundle.h

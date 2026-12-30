@@ -21,10 +21,18 @@
 
 ## Runtime libraries
 
-The web app uses React, Lucide, Vite and Vitest under their respective licenses.
-The ESP32 firmware uses Arduino-ESP32, WebSockets, TFT_eSPI and ArduinoJson under
-their respective licenses. PlatformIO resolves those dependencies when the
-firmware is built.
+The web app uses React, Lucide, Vite, Vitest and ws under their respective
+licenses. The ESP32 firmware uses Arduino-ESP32, WebSockets, TFT_eSPI and
+ArduinoJson under their respective licenses. PlatformIO resolves those
+dependencies when the firmware is built.
+
+## ESP32 CA bundle tooling
+
+- `firmware/tools/gen_crt_bundle.py` is derived from Espressif's ESP-IDF
+  `gen_crt_bundle.py`; its Apache-2.0 license header is retained and the license
+  is included in `licenses/Apache-2.0.txt`.
+- `firmware/data/cert/x509_crt_bundle.bin` is generated from public root
+  certificates for TLS server verification. It contains no private keys.
 
 No ROM, BIOS, firmware image, NAND image, save file or commercial artwork is
 bundled in this repository.

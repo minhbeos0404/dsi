@@ -63,7 +63,14 @@ const DEFAULT_STREAM_SETTINGS: StreamSettings = {
   token: "",
   screen: "top",
   fps: 15,
+  transport: "relay",
 };
+
+function createPairingToken(): string {
+  const bytes = new Uint8Array(18);
+  globalThis.crypto.getRandomValues(bytes);
+  return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
 
 const SYSTEM_FILE_INFO: Array<{
   key: SystemFileKey;
@@ -108,6 +115,7 @@ function loadStreamSettings(): StreamSettings {
         token: "",
         port: Number(parsed.port) || 81,
         fps: Number(parsed.fps) || 15,
+        transport: parsed.transport === "direct" ? "direct" : "relay",
       };
     }
   } catch {
@@ -131,12 +139,14 @@ function LinkPanel({
   onSettings,
   onConnect,
   onDisconnect,
+  onGenerateToken,
 }: {
   link: LinkSnapshot;
   settings: StreamSettings;
   onSettings: (patch: Partial<StreamSettings>) => void;
   onConnect: () => void;
   onDisconnect: () => void;
+  onGenerateToken: () => void;
 }) {
   const connected = link.status === "connected";
   const connecting = link.status === "connecting";
@@ -152,7 +162,7 @@ function LinkPanel({
           <span className="status-dot" />{connected ? "Live" : connecting ? "Connecting" : link.status === "error" ? "Error" : "Offline"}
         </span>
       </div>
-      <p className="panel-description">Mirror one DS screen to a TFT display over your local Wi-Fi network.</p>
+      <p className="panel-description">Mirror one DS screen to a TFT display through Wi-Fi, using a secure Codespace relay or a trusted LAN.</p>
 
       <div className="signal-path" aria-label="Browser to ESP32 signal path">
         <span><Monitor size={15} /> Browser</span><ChevronRight size={14} /><span><Wifi size={15} /> Wi-Fi</span><ChevronRight size={14} /><span><Cpu size={15} /> ESP32</span>
@@ -160,13 +170,37 @@ function LinkPanel({
 
       <div className="link-fields">
         <label className="field field-full">
-          <span>Device address</span>
-          <div className="input-shell"><Server size={16} /><input value={settings.host} onChange={(event) => onSettings({ host: event.target.value })} placeholder="192.168.1.50" inputMode="decimal" autoComplete="off" /></div>
+          <span>Connection</span>
+          <select value={settings.transport} onChange={(event) => onSettings({ transport: event.target.value as "relay" | "direct" })}>
+            <option value="relay">Codespace relay · WSS</option>
+            <option value="direct">Direct LAN · WS</option>
+          </select>
         </label>
-        <div className="field-row">
-          <label className="field"><span>Port</span><input type="number" min={1} max={65535} value={settings.port} onChange={(event) => onSettings({ port: Number(event.target.value) })} /></label>
-          <label className="field"><span>Token <em>optional</em></span><input type="password" value={settings.token} onChange={(event) => onSettings({ token: event.target.value })} placeholder="LAN only" autoComplete="off" /></label>
-        </div>
+        {settings.transport === "relay" ? (
+          <>
+            <label className="field field-full">
+              <span>Relay URL <em>optional</em></span>
+              <div className="input-shell"><Server size={16} /><input value={settings.host} onChange={(event) => onSettings({ host: event.target.value })} placeholder="Uses this Codespace preview" autoComplete="off" /></div>
+            </label>
+            <label className="field field-full">
+              <span>Pairing code</span>
+              <input type="text" value={settings.token} onChange={(event) => onSettings({ token: event.target.value })} placeholder="Generate a code, then use it in firmware" autoComplete="off" spellCheck={false} />
+            </label>
+            <button type="button" className="text-button pairing-button" onClick={onGenerateToken}><LockKeyhole size={14} />Generate a new pairing code</button>
+            <p className="field-help">Leave Relay URL blank to use this preview. Configure the same <code>wss://…/relay</code> address and pairing code in the ESP32.</p>
+          </>
+        ) : (
+          <>
+            <label className="field field-full">
+              <span>Device address</span>
+              <div className="input-shell"><Server size={16} /><input value={settings.host} onChange={(event) => onSettings({ host: event.target.value })} placeholder="192.168.1.50" inputMode="decimal" autoComplete="off" /></div>
+            </label>
+            <div className="field-row">
+              <label className="field"><span>Port</span><input type="number" min={1} max={65535} value={settings.port} onChange={(event) => onSettings({ port: Number(event.target.value) })} /></label>
+              <label className="field"><span>Token <em>optional</em></span><input type="password" value={settings.token} onChange={(event) => onSettings({ token: event.target.value })} placeholder="LAN only" autoComplete="off" /></label>
+            </div>
+          </>
+        )}
       </div>
 
       <button className={`button link-connect ${connected ? "button-secondary" : "button-primary"}`} onClick={connected ? onDisconnect : onConnect} disabled={connecting}>
@@ -187,7 +221,7 @@ function LinkPanel({
         <div><span>Signal</span><strong>{link.rssi ? `${link.rssi}` : "—"}<small> dBm</small></strong></div>
       </div>
       {link.error && <div className="inline-error"><CircleHelp size={15} /><span>{link.error}</span></div>}
-      <div className="panel-footnote"><Signal size={14} /><span>RGB565 · WebSocket · trusted LAN<br />{link.framesDropped ? `${link.framesDropped} frames dropped due to backpressure` : "Frames are dropped to keep latency low."}</span></div>
+      <div className="panel-footnote"><Signal size={14} /><span>RGB565 · WebSocket · relay or trusted LAN<br />{link.framesDropped ? `${link.framesDropped} frames dropped due to backpressure` : "Frames are dropped to keep latency low."}</span></div>
     </aside>
   );
 }
@@ -278,7 +312,19 @@ export default function App() {
   };
 
   const updateStreamSettings = (patch: Partial<StreamSettings>) => {
+    if (patch.transport && patch.transport !== streamSettings.transport) {
+      linkRef.current?.disconnect();
+    }
     setStreamSettings((previous) => ({ ...previous, ...patch }));
+  };
+
+  const generatePairingToken = () => {
+    try {
+      updateStreamSettings({ token: createPairingToken() });
+      notify("New pairing code generated. Copy it to the ESP32 firmware.", "success");
+    } catch {
+      notify("This browser could not generate a secure pairing code.", "error");
+    }
   };
 
   const playRom = async (id: string, knownMetadata?: RomMetadata) => {
@@ -448,7 +494,7 @@ export default function App() {
     onDrop: (event: React.DragEvent) => { event.preventDefault(); setDragging(false); void handleFiles(event.dataTransfer.files); },
   };
 
-  const renderLinkPanel = () => <LinkPanel link={link} settings={streamSettings} onSettings={updateStreamSettings} onConnect={() => void connectLink()} onDisconnect={disconnectLink} />;
+  const renderLinkPanel = () => <LinkPanel link={link} settings={streamSettings} onSettings={updateStreamSettings} onConnect={() => void connectLink()} onDisconnect={disconnectLink} onGenerateToken={generatePairingToken} />;
 
   return (
     <div className="app-shell">
@@ -528,9 +574,9 @@ export default function App() {
 
           {page === "wireless" && (
             <section className="wireless-page">
-              <div className="wireless-intro"><div><span className="section-kicker">FROM SCREEN TO SIGNAL</span><h2>Your console, on the network.</h2><p>The browser emulates the game. The ESP32 receives raw pixels and draws them to a compatible TFT — no cloud service required.</p></div><span className="wireless-illustration"><RadioTower size={38} /><i /><i /><i /></span></div>
-              <div className="setup-steps"><article><span>01</span><div><h3>Flash the receiver</h3><p>Build and upload the included Arduino firmware with PlatformIO.</p><pre><code>cd firmware{'\n'}pio run -t upload</code></pre></div></article><article><span>02</span><div><h3>Join the same Wi-Fi</h3><p>Find the ESP32 IP address in the serial monitor at 115200 baud.</p><div className="step-detail"><Wifi size={16} /> Trusted local network</div></div></article><article><span>03</span><div><h3>Connect & play</h3><p>Enter that address in ESP32 Link, then choose a screen and frame rate.</p><button className="text-button" onClick={() => setPage("play")}>Open ESP32 Link <ChevronRight size={15} /></button></div></article></div>
-              <div className="wireless-lower"><div className="hardware-card"><div className="card-heading"><div><span className="section-kicker">REFERENCE HARDWARE</span><h3>ESP32 + ILI9341 TFT</h3></div><Cpu size={22} /></div><p>The included firmware targets an ESP32-S3 with a 320×240 ILI9341 display. Pin assignments are configurable in <code>firmware/platformio.ini</code>.</p><dl><div><dt>Video</dt><dd>256×192 RGB565</dd></div><div><dt>Transport</dt><dd>WebSocket · port 81</dd></div><div><dt>Audio</dt><dd>Stays in the browser</dd></div><div><dt>Security</dt><dd>Trusted LAN only</dd></div></dl><button className="text-button" onClick={() => setModal("hardware")}>Wiring & protocol notes <ChevronRight size={15} /></button></div>{renderLinkPanel()}</div>
+              <div className="wireless-intro"><div><span className="section-kicker">FROM SCREEN TO SIGNAL</span><h2>Your console, on the network.</h2><p>The browser emulates the game. The ESP32 receives raw pixels and draws them to a compatible TFT — no separate ESP32 server required.</p></div><span className="wireless-illustration"><RadioTower size={38} /><i /><i /><i /></span></div>
+              <div className="setup-steps"><article><span>01</span><div><h3>Flash the receiver</h3><p>Build and upload the included Arduino firmware with PlatformIO.</p><pre><code>cd firmware{'\n'}pio run -t upload</code></pre></div></article><article><span>02</span><div><h3>Pair the receiver</h3><p>Generate a pairing code here, then put the preview's relay URL and code in the firmware secrets.</p><div className="step-detail"><Wifi size={16} /> Outbound secure WSS</div></div></article><article><span>03</span><div><h3>Connect & play</h3><p>Wait for relay pairing in the serial monitor, then connect in ESP32 Link and choose a screen.</p><button className="text-button" onClick={() => setPage("play")}>Open ESP32 Link <ChevronRight size={15} /></button></div></article></div>
+              <div className="wireless-lower"><div className="hardware-card"><div className="card-heading"><div><span className="section-kicker">REFERENCE HARDWARE</span><h3>ESP32 + ILI9341 TFT</h3></div><Cpu size={22} /></div><p>The included firmware targets an ESP32-S3 with a 320×240 ILI9341 display. Pin assignments are configurable in <code>firmware/platformio.ini</code>.</p><dl><div><dt>Video</dt><dd>256×192 RGB565</dd></div><div><dt>Transport</dt><dd>WebSocket · relay or port 81</dd></div><div><dt>Audio</dt><dd>Stays in the browser</dd></div><div><dt>Security</dt><dd>Pairing code + TLS relay</dd></div></dl><button className="text-button" onClick={() => setModal("hardware")}>Wiring & protocol notes <ChevronRight size={15} /></button></div>{renderLinkPanel()}</div>
             </section>
           )}
 
@@ -550,7 +596,7 @@ export default function App() {
 
       {toast && <div className={`toast ${toast.tone}`} role="status">{toast.tone === "success" ? <Check size={17} /> : toast.tone === "error" ? <CircleHelp size={17} /> : <ShieldCheck size={17} />}<span>{toast.message}</span><button aria-label="Dismiss" onClick={() => setToast(null)}><X size={15} /></button></div>}
 
-      {modal && <div className="modal-backdrop" onClick={() => setModal(null)}><div className="modal" role="dialog" aria-modal="true" aria-label={modal === "shortcuts" ? "Keyboard shortcuts" : "Hardware notes"} onClick={(event) => event.stopPropagation()}><div className="modal-heading"><div><span className="section-kicker">DSi LINK FIELD GUIDE</span><h2>{modal === "shortcuts" ? "Controls & shortcuts" : "Hardware & protocol"}</h2></div><button className="icon-button" aria-label="Close" onClick={() => setModal(null)}><X size={19} /></button></div>{modal === "shortcuts" ? <div className="shortcut-grid"><div><kbd>X</kbd><span>A button</span></div><div><kbd>Z</kbd><span>B button</span></div><div><kbd>A</kbd><span>Y button</span></div><div><kbd>S</kbd><span>X button</span></div><div><kbd>Q / W</kbd><span>L / R shoulder</span></div><div><kbd>Enter</kbd><span>Start</span></div><div><kbd>Backspace</kbd><span>Select</span></div><div><kbd>Arrows</kbd><span>D-pad</span></div></div> : <div className="hardware-notes"><p><strong>Reference board:</strong> ESP32-S3 + 320×240 ILI9341 TFT. The firmware draws the selected 256×192 screen and centers it on the display.</p><p><strong>Wire:</strong> configure CS, DC, reset, backlight, MOSI, MISO and SCK in <code>firmware/platformio.ini</code>. Use 3.3 V logic and a common ground.</p><p><strong>Protocol:</strong> JSON control messages followed by binary RGB565 frames. Each frame is exactly 98,304 bytes. Audio remains in the browser.</p><p><strong>HTTPS note:</strong> a public HTTPS Codespaces page cannot open an insecure <code>ws://</code> socket to a LAN device. Use a local HTTP preview or a TLS WebSocket gateway.</p></div>}<button className="button button-primary modal-done" onClick={() => setModal(null)}>Got it</button></div></div>}
+      {modal && <div className="modal-backdrop" onClick={() => setModal(null)}><div className="modal" role="dialog" aria-modal="true" aria-label={modal === "shortcuts" ? "Keyboard shortcuts" : "Hardware notes"} onClick={(event) => event.stopPropagation()}><div className="modal-heading"><div><span className="section-kicker">DSi LINK FIELD GUIDE</span><h2>{modal === "shortcuts" ? "Controls & shortcuts" : "Hardware & protocol"}</h2></div><button className="icon-button" aria-label="Close" onClick={() => setModal(null)}><X size={19} /></button></div>{modal === "shortcuts" ? <div className="shortcut-grid"><div><kbd>X</kbd><span>A button</span></div><div><kbd>Z</kbd><span>B button</span></div><div><kbd>A</kbd><span>Y button</span></div><div><kbd>S</kbd><span>X button</span></div><div><kbd>Q / W</kbd><span>L / R shoulder</span></div><div><kbd>Enter</kbd><span>Start</span></div><div><kbd>Backspace</kbd><span>Select</span></div><div><kbd>Arrows</kbd><span>D-pad</span></div></div> : <div className="hardware-notes"><p><strong>Reference board:</strong> ESP32-S3 + 320×240 ILI9341 TFT. The firmware draws the selected 256×192 screen and centers it on the display.</p><p><strong>Wire:</strong> configure CS, DC, reset, backlight, MOSI, MISO and SCK in <code>firmware/platformio.ini</code>. Use 3.3 V logic and a common ground.</p><p><strong>Protocol:</strong> JSON control messages followed by binary RGB565 frames. Each frame is exactly 98,304 bytes. Audio remains in the browser.</p><p><strong>Codespace relay:</strong> choose Codespace relay · WSS, generate a pairing code, and use the same pairing code in the ESP32 firmware. The relay uses this preview's <code>wss://…/relay</code> address. Direct LAN mode requires an HTTP preview because browsers block <code>ws://</code> from HTTPS pages.</p></div>}<button className="button button-primary modal-done" onClick={() => setModal(null)}>Got it</button></div></div>}
     </div>
   );
 }

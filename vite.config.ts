@@ -1,8 +1,9 @@
 import { defineConfig } from "vitest/config";
 import react from "@vitejs/plugin-react";
+import { dsiRelayPlugin } from "./relay/vite-relay-plugin";
 
 export default defineConfig({
-  plugins: [react()],
+  plugins: [react(), dsiRelayPlugin()],
   server: {
     host: "0.0.0.0",
     port: 5173,

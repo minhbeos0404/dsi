@@ -48,12 +48,15 @@ export interface EmulatorSnapshot {
   storage: { nand: number; sd: number; dldi: number };
 }
 
+export type StreamTransport = "relay" | "direct";
+
 export interface StreamSettings {
   host: string;
   port: number;
   token: string;
   screen: ScreenName;
   fps: number;
+  transport: StreamTransport;
 }
 
 export type LinkStatus = "disconnected" | "connecting" | "connected" | "error";
