@@ -43,9 +43,11 @@ npm run dev -- --host 0.0.0.0
 ```
 
 Vite listens on `0.0.0.0:5173`; the dev container forwards that port and opens
-**DSi Link web app** automatically. If it is not running after a Codespaces
-restart, run `npm run dev` in the integrated terminal and open the forwarded
-port. Do not replace the forwarded URL with `localhost` in your own browser.
+**DSi Link web app** automatically. The container starts Vite in the background
+on each start and waits until the app is ready, so you do not need to run the
+server manually. Startup output is written to `/tmp/dsi-link-vite.log`. If the
+background server cannot start, inspect that log or run `npm run dev` as a
+fallback. Do not replace the forwarded URL with `localhost` in your own browser.
 
 For a local checkout with Node 22+, the same commands work with `npm install`,
 `npm run dev`, `npm test`, and `npm run build`.
